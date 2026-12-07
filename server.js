@@ -18,6 +18,7 @@ const D = {
   async all(sql, ...a) { if (lite) return lite.prepare(sql).all(...a); return (await turso([{ sql, args: a }]))[0].rows; },
   async get(sql, ...a) { return (await D.all(sql, ...a))[0]; },
   async run(sql, ...a) { if (lite) { const r = lite.prepare(sql).run(...a); return { lastInsertRowid: r.lastInsertRowid }; } return { lastInsertRowid: (await turso([{ sql, args: a }]))[0].last }; },
+  async batch(list) { if (lite) { for (const x of list) lite.prepare(x.sql).run(...(x.args || [])); return; } for (let i = 0; i < list.length; i += 100) await turso(list.slice(i, i + 100)); },
   async exec(sql) { if (lite) return lite.exec(sql); const parts = sql.split(';').map(x => x.trim()).filter(Boolean); if (parts.length) await turso(parts.map(x => ({ sql: x }))); },
 };
 
@@ -100,7 +101,7 @@ CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, user_id INTEGER, action
 }
 
 const send = (res, code, obj, headers={}) => { res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', ...headers }); res.end(JSON.stringify(obj)); };
-const body = req => new Promise(r => { let b=''; req.on('data',c=>{b+=c; if(b.length>1e6) req.destroy();}); req.on('end',()=>{ try{r(JSON.parse(b||'{}'))}catch{r({})} }); });
+const body = (req, max=1e6) => new Promise(r => { let b=''; req.on('data',c=>{b+=c; if(b.length>max) req.destroy();}); req.on('end',()=>{ try{r(JSON.parse(b||'{}'))}catch{r({})} }); });
 const cookie = req => Object.fromEntries((req.headers.cookie||'').split(';').map(s=>s.trim().split('=')).filter(a=>a[0]));
 const sessionUser = async req => { const t = cookie(req).sid; if(!t) return null;
   return await D.get("SELECT u.id,u.name,u.username,u.role FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=? AND s.expires>? AND u.active='1'", t, Date.now()) || null; };
@@ -227,6 +228,26 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/summary') { if (u.role==='marketer') return send(res,403,{error:'forbidden'}); return send(res, 200, await summary()); }
     if (p === '/api/password' && req.method==='POST') { const b = await body(req); if(String(b.password||'').length<8) return send(res,400,{error:'كلمة المرور 8 أحرف على الأقل'});
       const salt = crypto.randomBytes(16).toString('hex'); await D.run('UPDATE users SET salt=?,hash=? WHERE id=?', salt, hashPw(b.password, salt), u.id); return send(res,200,{ok:1}); }
+    if (p === '/api/backup' || p === '/api/restore') {
+      if (u.role !== 'manager') return send(res, 403, { error: 'للمدير فقط' });
+      const names = ['users', ...Object.keys(R).filter(n => n !== 'users'), 'settings', 'trash', 'audit'];
+      if (p === '/api/backup') {
+        const tables = {}; for (const n of names) tables[n] = await D.all(`SELECT * FROM ${n}`);
+        const out = JSON.stringify({ app: 'haz-waste', version: 1, at: new Date().toISOString(), tables });
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Disposition': `attachment; filename="backup-${new Date().toISOString().slice(0, 10)}.json"` }); return res.end(out);
+      }
+      if (req.method !== 'POST') return send(res, 405, { error: 'method' });
+      const b = await body(req, 60e6); if (!b || b.app !== 'haz-waste' || !b.tables) return send(res, 400, { error: 'ملف النسخة الاحتياطية غير صالح' });
+      const rep = {}; const list = [];
+      for (const n of names) { const rows = b.tables[n]; if (!Array.isArray(rows) || !rows.length) continue;
+        const cols = (await D.all(`PRAGMA table_info(${n})`)).map(c => c.name); let c = 0;
+        for (const row of rows) { const ks = Object.keys(row).filter(k => cols.includes(k)); if (!ks.length) continue;
+          const verb = n === 'users' ? 'INSERT OR IGNORE' : 'INSERT OR REPLACE'; // never overwrite existing user accounts
+          list.push({ sql: `${verb} INTO ${n}(${ks.join(',')}) VALUES(${ks.map(() => '?').join(',')})`, args: ks.map(k => row[k]) }); c++; }
+        rep[n] = c; }
+      await D.batch(list); await D.run('INSERT INTO audit(user_id,action,res,rec) VALUES(?,?,?,?)', u.id, 'restore', 'backup', list.length);
+      return send(res, 200, { ok: 1, rows: list.length, tables: rep });
+    }
     if (p === '/api/trash' || /^\/api\/trash\/\d+(\/restore)?$/.test(p)) {
       if (u.role !== 'manager') return send(res, 403, { error: 'للمدير فقط' });
       const tm = p.match(/^\/api\/trash\/(\d+)(\/restore)?$/);
