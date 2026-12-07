@@ -159,7 +159,11 @@ async function summary() {
       (await q("SELECT 'استمارة مركبة' t, name n, registration_expiry d FROM vehicles WHERE registration_expiry<>'' AND registration_expiry<=date('now','+60 day')")),
       (await q("SELECT 'تأمين مركبة' t, name n, insurance_expiry d FROM vehicles WHERE insurance_expiry<>'' AND insurance_expiry<=date('now','+60 day')")),
       (await q("SELECT 'تصريح نقل' t, name n, permit_expiry d FROM vehicles WHERE permit_expiry<>'' AND permit_expiry<=date('now','+60 day')")),
-      (await q("SELECT 'عقد ينتهي' t, number n, end_date d FROM contracts WHERE status='ساري' AND end_date<>'' AND end_date<=date('now','+60 day')"))
+      (await q("SELECT 'عقد ينتهي' t, number n, end_date d FROM contracts WHERE status='ساري' AND end_date<>'' AND end_date<=date('now','+60 day')")),
+      (await q("SELECT 'عرض سعر انتهت صلاحيته' t, COALESCE(NULLIF(q.number,''),'#'||q.id)||' - '||COALESCE(c.name,'') n, q.valid_until d, 1 o FROM quotes q LEFT JOIN clients c ON c.id=q.client_id WHERE q.status IN ('مسودة','مُرسل') AND q.valid_until<>'' AND q.valid_until<date('now')")),
+      (await q("SELECT 'عملية مجدولة تأخرت' t, COALESCE(j.manifest,'#'||j.id)||' - '||COALESCE(c.name,'') n, j.job_date d, 1 o FROM jobs j LEFT JOIN clients c ON c.id=j.client_id WHERE j.status='مجدولة' AND j.job_date<>'' AND j.job_date<date('now')")),
+      (await q("SELECT 'بدون تأكيد تخلص (أكثر من 14 يوم)' t, COALESCE(j.manifest,'#'||j.id)||' - '||COALESCE(c.name,'') n, j.job_date d, 1 o FROM jobs j LEFT JOIN clients c ON c.id=j.client_id WHERE j.status IN ('تم الجمع','في النقل') AND j.job_date<>'' AND j.job_date<date('now','-14 day')")),
+      (await q("SELECT 'فاتورة متأخرة السداد' t, COALESCE(NULLIF(i.number,''),'#'||i.id)||' - '||COALESCE(c.name,'') n, i.due_date d, 1 o FROM invoices i LEFT JOIN clients c ON c.id=i.client_id WHERE i.status!='مدفوعة' AND i.due_date<>'' AND i.due_date<date('now')"))
     ).sort((a,b)=>String(a.d).localeCompare(String(b.d))),
     monthlyAll: await (async()=>{
       const M={}, C={}; const mo=m=>M[m]||(M[m]={m,rev:0,exp:0,ops:0,over:0,net:0});
